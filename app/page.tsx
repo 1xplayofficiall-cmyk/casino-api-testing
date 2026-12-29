@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState } from "react";
-import { FEED_ORIGIN } from "@/lib/feed";
+import { FEED_ORIGIN, rowsOf } from "@/lib/feed";
 
 type Json = any; // Provider payloads vary by table, so they are read defensively.
 type Feed = { data?: Json; error?: string };
@@ -75,22 +75,26 @@ function Cards({ data }: { data: Json }) {
   const groups: [string, Json[]][] = Object.entries(data ?? {})
     .filter(([k, v]) => /^player\w+Cards$/.test(k) && Array.isArray(v) && v.length)
     .map(([k, v]) => [k.replace(/^player(\w+)Cards$/, "Player $1"), v as Json[]]);
-  const flat = typeof source === "string" ? source.split(",") : Array.isArray(source) ? source : [];
+  const flat = typeof source === "string" ? source.split(/[,|]/) : Array.isArray(source) ? source : [];
   if (flat.length) groups.push(["Cards", flat]);
   return <div className="row">{groups.map(([name, cards]) => (
     <div key={name}><div className="dim">{name}</div>{cards.map((c, i) => <Card key={i} card={c} />)}</div>
   ))}</div>;
 }
 
+/** Super Over style runners list prices as odds: [{ otype: "back", oname: "back1", odds, size }]. */
+const nested = (r: Json, type: string) => list(r.odds).find((o) => o.otype === type && Number(o.odds));
+const runnerName = (r: Json) => r.rname ?? r.runnerName ?? r.name ?? r.nat ?? r.nation;
+
 /** Collects every runner list in a payload, whichever field the provider nests it in. */
 function findMarkets(node: Json, name = "Odds"): { name: string; status?: string; rows: Json[] }[] {
   if (!node || typeof node !== "object") return [];
   if (Array.isArray(node)) {
-    const isRunner = (r: Json) => r && typeof r === "object" && (r.rname ?? r.name ?? r.nat ?? r.nation) != null &&
-      ["b1", "l1", "back", "lay", "rate", "b", "l"].some((k) => k in r);
+    const isRunner = (r: Json) => r && typeof r === "object" && runnerName(r) != null &&
+      ["b1", "l1", "back", "lay", "rate", "b", "l", "backPrices", "layPrices", "odds"].some((k) => k in r);
     return node.length && node.every(isRunner) ? [{ name, rows: node }] : node.flatMap((n) => findMarkets(n, name));
   }
-  const label = node.market ?? (node.mname === "FANCY_ODDS" ? `Fancy: ${node.gtype}` : node.mname) ?? name;
+  const label = node.market ?? node.marketName ?? (node.mname === "FANCY_ODDS" ? `Fancy: ${node.gtype}` : node.mname) ?? name;
   // Virtual cricket repeats its main market in `runners`; the full set is in `markets`.
   const skipRunners = Array.isArray(node.markets) && node.markets.length > 0;
   return Object.entries(node)
@@ -113,11 +117,11 @@ function Markets({ data }: { data: Json }) {
         <thead><tr><th>Selection</th><th>Back</th><th>Lay</th></tr></thead>
         <tbody>{m.rows.map((r, j) => (
           <tr key={j}>
-            <td>{r.rname ?? r.name ?? r.nat ?? r.nation}{r.line != null && ` ${r.line}`}
+            <td>{runnerName(r)}{r.line != null && ` ${r.line}`}
               {/SUSPEND|CLOSED/i.test(r.status ?? r.gstatus ?? "") && <small className="bad">Suspended</small>}
               {r.remark && <small className="dim">{r.remark}</small>}</td>
-            <Price kind="b" price={r.b1 ?? r.back?.price ?? r.rate ?? r.b} size={r.bs1 ?? r.back?.size ?? r.bs} />
-            <Price kind="l" price={r.l1 ?? r.lay?.price ?? r.l} size={r.ls1 ?? r.lay?.size ?? r.ls} />
+            <Price kind="b" price={r.b1 ?? r.back?.price ?? r.backPrices?.[0]?.price ?? nested(r, "back")?.odds ?? r.rate ?? r.b} size={r.bs1 ?? r.back?.size ?? r.backPrices?.[0]?.size ?? nested(r, "back")?.size ?? r.bs} />
+            <Price kind="l" price={r.l1 ?? r.lay?.price ?? r.layPrices?.[0]?.price ?? nested(r, "lay")?.odds ?? r.l} size={r.ls1 ?? r.lay?.size ?? r.layPrices?.[0]?.size ?? nested(r, "lay")?.size ?? r.ls} />
           </tr>
         ))}</tbody>
       </table>
@@ -151,10 +155,23 @@ function Results({ path, detail }: { path: string; detail: (round: string) => st
   );
 }
 
+/** Mac88 sends the betting time once per round, so count down between updates. */
+function Countdown({ seconds, since }: { seconds: number; since?: number }) {
+  const [start] = useState(() => since ?? Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, []);
+  const left = seconds - Math.floor((now - start) / 1000);
+  return <strong>{Math.min(seconds, Math.max(0, left))}s left</strong>;
+}
+
 function CasinoGame({ kind, item }: { kind: "mac88" | "diamond-casino"; item: Item }) {
   const id = enc(item.id);
   const odds = useFeed(`/${kind}/odds/${id}`, 1500);
-  const d = odds.data?.data;
+  const raw = odds.data?.data;
+  const d = raw?.t1 ? { ...raw.t1, mid: raw.t1.gmid, markets: raw.t2 } : raw; // Super Over style games nest these.
   const stream = enc(item.raw.streamId ?? "");
   const time = d?.timeToBet ?? d?.timeRemaining ?? d?.lt;
   return <>
@@ -164,7 +181,7 @@ function CasinoGame({ kind, item }: { kind: "mac88" | "diamond-casino"; item: It
       <Status feed={odds} />
       {d && <div className="row">
         <span>Round {d.roundId ?? d.mid ?? "unknown"}</span><span>{d.roundStatus ?? d.status}</span>
-        {time != null && <strong>{time}s left</strong>}
+        {time != null && <Countdown key={`${d.roundId ?? d.mid}-${time}`} seconds={Number(time)} since={d.eventTS} />}
       </div>}
       <Cards data={d} /><Raw data={odds.data} />
     </section>
@@ -233,7 +250,7 @@ function Browser({ tab }: { tab: Exclude<Tab, "check"> }) {
   const [picked, setPicked] = useState<string | null>(null);
   const sports = useFeed(tab === "sports" ? "/sports" : null);
   const feed = useFeed(tab === "sports" ? `/${sport}/matches` : tab === "virtual-cricket" ? "/virtual-cricket/matches" : `/${tab}/tables`, 30_000);
-  const items: Item[] = list(feed.data?.data).map((r) => ({
+  const items: Item[] = rowsOf(feed.data).map((r) => ({
     id: String(r.gameId ?? r.gmid ?? r.eventId),
     name: String(r.eventName ?? r.gname ?? r.name ?? r.gameId).trim(),
     note: [r.inPlay && "In play", r.seriesName ?? r.category].filter(Boolean).join(" · "),
@@ -274,7 +291,7 @@ export default function Page() {
       {sample && <div className="banner">Sample data: fixed example responses from the docs, not live games.</div>}
       {tab === "check"
         ? <main key={String(sample)}><section className="panel"><h3>JSON endpoints, called from this server</h3>
-            <p className="dim">Old example IDs can report no data even when access works.</p>
+            <p className="dim">These use old example IDs from the docs, so some rows fail even when access works.</p>
             <table><tbody>{CHECKS.map((p) => <Check key={p} path={p} />)}</tbody></table></section></main>
         : <Browser key={tab + sample} tab={tab} />}
     </SampleMode.Provider>

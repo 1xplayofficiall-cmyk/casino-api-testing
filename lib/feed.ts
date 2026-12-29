@@ -23,3 +23,12 @@ export const ENDPOINTS: [RegExp, string][] = [
   [`/api/${ID}/matches`, "/api/:sportName/matches"],
   [`/api/${ID}/odds`, "/api/:sportName/odds"],
 ].map(([p, k]) => [new RegExp(`^${p}$`), k]);
+
+/** The rows in a response. Cricket uses data.data; other sports use names like data.soccerMatches. */
+export function rowsOf(body: any): any[] {
+  const data = body?.data;
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.data)) return data.data;
+  const key = Object.keys(data ?? {}).find((k) => /matches$/i.test(k) && Array.isArray(data[k]));
+  return key ? data[key] : [];
+}

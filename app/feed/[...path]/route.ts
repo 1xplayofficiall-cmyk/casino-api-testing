@@ -28,7 +28,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ path: st
       signal: AbortSignal.timeout(10_000),
     });
     if (res.status === 401 || res.status === 403)
-      return fail(res.status, "The provider has not authorized this server's IP or domain.");
+      return fail(res.status, "The provider refused this request. The match ID may be old, or this server may not be whitelisted.");
     const text = await res.text();
     try {
       return Response.json(JSON.parse(text), { status: res.status, headers: { "Cache-Control": "no-store" } });
